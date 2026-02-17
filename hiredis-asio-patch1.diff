@@ -1,7 +1,6 @@
-diff --git a/third_party/hiredis-boostasio-adapter/boostasio.cpp b/third_party/hiredis-boostasio-adapter/boostasio.cpp
-index 2be99ad..b123fb5 100644
---- a/third_party/hiredis-boostasio-adapter/boostasio.cpp
-+++ b/third_party/hiredis-boostasio-adapter/boostasio.cpp
+diff -Naur a/third_party/hiredis-boostasio-adapter/boostasio.cpp b/third_party/hiredis-boostasio-adapter/boostasio.cpp
+--- a/third_party/hiredis-boostasio-adapter/boostasio.cpp	2026-03-05 09:48:31
++++ b/third_party/hiredis-boostasio-adapter/boostasio.cpp	2026-03-05 09:48:31
 @@ -1,8 +1,11 @@
  #include "boostasio.hpp"
  
@@ -16,7 +15,7 @@ index 2be99ad..b123fb5 100644
  {
  
  	/*this gives us access to c->fd*/
-@@ -39,18 +42,21 @@ void redisBoostClient::operate()
+@@ -39,18 +42,21 @@
  	if(read_requested_ && !read_in_progress_) {
  		read_in_progress_ = true;
  		socket_.async_read_some(boost::asio::null_buffers(),
@@ -40,7 +39,7 @@ index 2be99ad..b123fb5 100644
  	read_in_progress_ = false;
  	if(!ec) {
  		redisAsyncHandleRead(context_);
-@@ -62,6 +68,9 @@ void redisBoostClient::handle_read(boost::system::error_code ec)
+@@ -62,6 +68,9 @@
  
  void redisBoostClient::handle_write(boost::system::error_code ec)
  {
@@ -50,7 +49,7 @@ index 2be99ad..b123fb5 100644
  	write_in_progress_ = false;
  	if(!ec) {
  		redisAsyncHandleWrite(context_);
-@@ -96,7 +105,11 @@ void redisBoostClient::del_write(void *privdata)
+@@ -96,7 +105,11 @@
  void redisBoostClient::cleanup(void *privdata) 
  {
  	/*Do I even need this?*/
@@ -63,18 +62,19 @@ index 2be99ad..b123fb5 100644
  }
  
  /*wrappers*/
-diff --git a/third_party/hiredis-boostasio-adapter/boostasio.hpp b/third_party/hiredis-boostasio-adapter/boostasio.hpp
-index c24140a..8ae5cc0 100644
---- a/third_party/hiredis-boostasio-adapter/boostasio.hpp
-+++ b/third_party/hiredis-boostasio-adapter/boostasio.hpp
-@@ -10,13 +10,18 @@
+diff -Naur a/third_party/hiredis-boostasio-adapter/boostasio.hpp b/third_party/hiredis-boostasio-adapter/boostasio.hpp
+--- a/third_party/hiredis-boostasio-adapter/boostasio.hpp	2026-03-05 09:48:31
++++ b/third_party/hiredis-boostasio-adapter/boostasio.hpp	2026-03-05 09:48:31
+@@ -9,14 +9,19 @@
+ #include <stdio.h>
  
  #include <boost/asio.hpp>
- #include <boost/bind.hpp>
+-#include <boost/bind.hpp>
++#include <boost/bind/bind.hpp>
 +#include <boost/enable_shared_from_this.hpp>
-+
-+#include <mutex>
  
++#include <mutex>
++
  using boost::asio::ip::tcp;
  
 -class redisBoostClient
@@ -88,7 +88,7 @@ index c24140a..8ae5cc0 100644
  
  	void operate();
  
-@@ -29,12 +34,14 @@ public:
+@@ -29,12 +34,14 @@
  	void cleanup(void *privdata);
  
  private:

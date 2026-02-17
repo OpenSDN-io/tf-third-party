@@ -70,29 +70,6 @@
     </platform>
   </package>
   <package>
-    <name>Minimalistic C client for Redis v0.11</name>
-    <urls>
-      <url>{{ site_mirror }}/contrail-third-party/h/hiredis-v0.11.0.tar.gz</url>
-      <url canonical="true">https://github.com/opensdn-io/tf-third-party-cache/raw/master/hiredis/hiredis-0.11.0.tar.gz</url>
-    </urls>
-    <local-filename>hiredis-v0.11.0.tar.gz</local-filename>
-    <format>tgz</format>
-    <md5>e2ac29509823ccc96990b6fe765b5d46</md5>
-    <patches>
-      <patch strip="2">hiredis-patch1.diff</patch>
-    </patches>
-  </package>
-  <package>
-    <name>Minimalistic C client for Redis</name>
-    <urls>
-      <url>{{ site_mirror }}/contrail-third-party/h/hiredis-master-20190604.zip</url>
-      <url canonical="true">https://github.com/opensdn-io/tf-third-party-cache/raw/master/hiredis/hiredis-master-20190604.zip</url>
-    </urls>
-    <local-filename>hiredis-master-20190604.zip</local-filename>
-    <format>zip</format>
-    <md5>126704954100c05afd0599c712cd6f47</md5>
-  </package>
-  <package>
     <name>Log4Cplus 2.1.1</name>
     <urls>
       <!--
@@ -161,12 +138,12 @@
   <package>
     <name>Simple AMQP Client</name>
     <urls>
-      <url>{{ site_mirror }}/contrail-third-party/S/SimpleAmqpClient-2.4.0.tar.gz</url>
-      <url canonical="true">https://github.com/alanxz/SimpleAmqpClient/archive/v2.4.0.tar.gz</url>
+      <url>{{ site_mirror }}/contrail-third-party/S/SimpleAmqpClient-2.5.1.tar.gz</url>
+      <url canonical="true">https://github.com/alanxz/SimpleAmqpClient/archive/refs/tags/v2.5.1.tar.gz</url>
     </urls>
-    <local-filename>SimpleAmqpClient-2.4.0.tar.gz</local-filename>
+    <local-filename>SimpleAmqpClient-2.5.1.tar.gz</local-filename>
     <format>tgz</format>
-    <md5>fb86236ae98cd6116cbdf94d8d5f20b0</md5>
+    <md5>da3eded5885054eeacd8f1dd97a060eb</md5>
   </package>
   <package>
     <name>RabbitMQ C</name>
