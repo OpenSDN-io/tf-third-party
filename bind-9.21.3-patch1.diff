@@ -5,7 +5,7 @@ index a739df0..f20b320 100644
 @@ -48,6 +48,12 @@
  #define NAMED_RUN_PID_DIR 1
  #endif /* ifndef NAMED_RUN_PID_DIR */
-
+ 
 +#ifdef CONTRAIL_DNS
 +#include <isc/list.h>
 +#include <dns/types.h>
@@ -19,7 +19,7 @@ diff --git a/bind-9.21.3/bin/named/server.c b/bind-9.21.3/bin/named/server.c
 index 4b624d7..1904995 100644
 --- a/bind-9.21.3/bin/named/server.c
 +++ b/bind-9.21.3/bin/named/server.c
-@@ -463,6 +463,22 @@ configure_forward(const cfg_obj_t *config, dns_view_t *view,
+@@ -463,6 +463,22 @@
  		  const dns_name_t *origin, const cfg_obj_t *forwarders,
  		  const cfg_obj_t *forwardtype);
  
@@ -42,7 +42,7 @@ index 4b624d7..1904995 100644
  static isc_result_t
  configure_alternates(const cfg_obj_t *config, dns_view_t *view,
  		     const cfg_obj_t *alternates);
-@@ -3817,6 +3833,9 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
+@@ -3817,6 +3833,9 @@
  	const cfg_obj_t *voptions = NULL;
  	const cfg_obj_t *forwardtype;
  	const cfg_obj_t *forwarders;
@@ -52,7 +52,7 @@ index 4b624d7..1904995 100644
  	const cfg_obj_t *alternates;
  	const cfg_obj_t *zonelist;
  	const cfg_obj_t *dlzlist;
-@@ -4741,6 +4760,17 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
+@@ -4741,6 +4760,17 @@
  		CHECK(configure_forward(config, view, dns_rootname, forwarders,
  					forwardtype));
  	}
@@ -70,7 +70,7 @@ index 4b624d7..1904995 100644
  
  	/*
  	 * Dual Stack Servers.
-@@ -6163,6 +6193,66 @@ cleanup:
+@@ -6163,6 +6193,66 @@
  	return result;
  }
  
@@ -137,7 +137,7 @@ index 4b624d7..1904995 100644
  static isc_result_t
  get_viewinfo(const cfg_obj_t *vconfig, const char **namep,
  	     dns_rdataclass_t *classp) {
-@@ -6298,6 +6388,9 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
+@@ -6298,6 +6388,9 @@
  	dns_rdataclass_t zclass;
  	const char *ztypestr;
  	dns_rpz_num_t rpz_num;
@@ -147,7 +147,7 @@ index 4b624d7..1904995 100644
  	bool zone_is_catz = false;
  	bool zone_maybe_inline = false;
  	bool inline_signing = false;
-@@ -6603,6 +6696,20 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
+@@ -6603,6 +6696,20 @@
  					forwardtype));
  	}
  
@@ -168,7 +168,7 @@ index 4b624d7..1904995 100644
  	/*
  	 * Mark whether the zone was originally added at runtime or not
  	 */
-@@ -8898,6 +9005,12 @@ load_configuration(const char *filename, named_server_t *server,
+@@ -8898,6 +9005,12 @@
  	     view = ISC_LIST_NEXT(view, link))
  	{
  		view->viewlist = &server->viewlist;
@@ -181,7 +181,102 @@ index 4b624d7..1904995 100644
  	}
  
  	/* Swap our new cache list with the production one. */
-@@ -9733,6 +9846,19 @@ get_matching_view_sync(isc_netaddr_t *srcaddr, isc_netaddr_t *destaddr,
+@@ -9346,6 +9459,68 @@
+ 	ISC_LIST_APPENDLIST(viewlist, builtin_viewlist, link);
+ 
+ cleanup_viewlist:
++#ifdef CONTRAIL_DNS
++	/*
++	 * Break VDNS zone_next_view and next_virtual_dns reference cycles
++	 * so that old view objects can be properly freed.
++	 *
++	 * Pass 1: clear departing views' outgoing refs (cycles between
++	 * departing views).
++	 * Pass 2: re-scan staying views to ensure no zone_next_view or
++	 * next_virtual_dns still references a departing view (catches refs
++	 * missed by the earlier wiring pass, e.g. rndc addzone zones).
++	 */
++	{
++		dns_view_t *v;
++		dns_viewlist_t empty_viewlist;
++		int vdns_cleanup_count = 0;
++		ISC_LIST_INIT(empty_viewlist);
++
++		for (v = ISC_LIST_HEAD(viewlist); v != NULL;
++		     v = ISC_LIST_NEXT(v, link))
++		{
++			(void)dns_zt_setzonenextview(v, &empty_viewlist);
++			if (v->next_virtual_dns != NULL)
++				dns_view_detach(&v->next_virtual_dns);
++			vdns_cleanup_count++;
++		}
++		isc_log_write(NAMED_LOGCATEGORY_GENERAL,
++			      NAMED_LOGMODULE_SERVER, ISC_LOG_INFO,
++			      "VDNS cleanup pass1: %d departing views cleared",
++			      vdns_cleanup_count);
++
++		/* Pass 2 */
++		{
++			int rewire_count = 0;
++			for (v = ISC_LIST_HEAD(server->viewlist); v != NULL;
++			     v = ISC_LIST_NEXT(v, link))
++			{
++				(void)dns_zt_setzonenextview(v, &server->viewlist);
++				if (v->next_virtual_dns != NULL &&
++				    v->next_vdns_name != NULL)
++				{
++					dns_view_t *found = NULL;
++					(void)dns_viewlist_find(&server->viewlist,
++							v->next_vdns_name,
++							v->rdclass, &found);
++					if (found != v->next_virtual_dns) {
++						dns_view_detach(&v->next_virtual_dns);
++						if (found != NULL)
++							dns_view_attach(found,
++								&v->next_virtual_dns);
++					}
++					if (found != NULL)
++						dns_view_detach(&found);
++				}
++				rewire_count++;
++			}
++			isc_log_write(NAMED_LOGCATEGORY_GENERAL,
++				      NAMED_LOGMODULE_SERVER, ISC_LOG_INFO,
++				      "VDNS cleanup pass2: %d staying views re-checked",
++				      rewire_count);
++		}
++	}
++#endif
+ 	for (dns_view_t *view = ISC_LIST_HEAD(viewlist); view != NULL;
+ 	     view = view_next)
+ 	{
+@@ -9356,6 +9531,13 @@
+ 			dns_view_setviewrevert(view);
+ 			(void)dns_view_apply(view, false, NULL, removed, view);
+ 		}
++#ifdef CONTRAIL_DNS
++		isc_log_write(NAMED_LOGCATEGORY_GENERAL,
++			      NAMED_LOGMODULE_SERVER, ISC_LOG_INFO,
++			      "VDNS detach view '%s' refcount=%u",
++			      view->name,
++			      isc_refcount_current(&view->references));
++#endif
+ 		dns_view_detach(&view);
+ 	}
+ 
+@@ -9487,6 +9669,11 @@
+ 
+ 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
+ 			      ISC_LOG_NOTICE, "running");
++#ifdef CONTRAIL_DNS
++		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
++			      ISC_LOG_DEBUG(1),
++			      "debug: t1-cloud-fixed version");
++#endif
+ 	}
+ 
+ 	return ISC_R_SUCCESS;
+@@ -9733,6 +9920,19 @@
  		if (message->rdclass == view->rdclass ||
  		    message->rdclass == dns_rdataclass_any)
  		{
@@ -201,7 +296,7 @@ index 4b624d7..1904995 100644
  			const dns_name_t *tsig = NULL;
  
  			dns_message_resetsig(message);
-@@ -9751,6 +9877,7 @@ get_matching_view_sync(isc_netaddr_t *srcaddr, isc_netaddr_t *destaddr,
+@@ -9751,6 +9951,7 @@
  				dns_view_attach(view, viewp);
  				return ISC_R_SUCCESS;
  			}
@@ -209,7 +304,7 @@ index 4b624d7..1904995 100644
  		}
  	}
  
-@@ -9960,6 +10087,10 @@ named_server_create(isc_mem_t *mctx, named_server_t **serverp) {
+@@ -9960,6 +10161,10 @@
  	ISC_LIST_INIT(server->keystorelist);
  	ISC_LIST_INIT(server->viewlist);
  
@@ -224,16 +319,16 @@ diff --git a/bind-9.21.3/bin/rndc/Makefile.in b/bind-9.21.3/bin/rndc/Makefile.in
 index 3d1f12e..56cf787 100644
 --- a/bind-9.21.3/bin/rndc/Makefile.in
 +++ b/bind-9.21.3/bin/rndc/Makefile.in
-@@ -95,7 +95,7 @@ target_triplet = @target@
+@@ -95,7 +95,7 @@
  @HOST_MACOS_TRUE@am__append_1 = \
  @HOST_MACOS_TRUE@	-Wl,-flat_namespace
-
+ 
 -sbin_PROGRAMS = rndc$(EXEEXT)
 +sbin_PROGRAMS = rndc$(EXEEXT) librndc.a
  subdir = bin/rndc
  ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
  am__aclocal_m4_deps = $(top_srcdir)/m4/ax_check_compile_flag.m4 \
-@@ -210,7 +210,7 @@ BUILD_OBJEXT = @BUILD_OBJEXT@
+@@ -210,7 +210,7 @@
  CC = @CC@
  CCDEPMODE = @CCDEPMODE@
  CC_FOR_BUILD = @CC_FOR_BUILD@
@@ -242,10 +337,10 @@ index 3d1f12e..56cf787 100644
  CFLAGS_FOR_BUILD = @CFLAGS_FOR_BUILD@
  CMOCKA_CFLAGS = @CMOCKA_CFLAGS@
  CMOCKA_LIBS = @CMOCKA_LIBS@
-@@ -558,6 +558,12 @@ rndc$(EXEEXT): $(rndc_OBJECTS) $(rndc_DEPENDENCIES) $(EXTRA_rndc_DEPENDENCIES)
+@@ -558,6 +558,12 @@
  	@rm -f rndc$(EXEEXT)
  	$(AM_V_CCLD)$(LINK) $(rndc_OBJECTS) $(rndc_LDADD) $(LIBS)
-
+ 
 +AR =           /usr/bin/ar
 +ARFLAGS =      cruv
 +librndc.a: librndc.o $(rndc_OBJECTS) $(rndc_DEPENDENCIES) $(EXTRA_rndc_DEPENDENCIES)
@@ -254,11 +349,11 @@ index 3d1f12e..56cf787 100644
 +
  mostlyclean-compile:
  	-rm -f *.$(OBJEXT)
-
-@@ -581,6 +587,11 @@ am--depfiles: $(am__depfiles_remade)
+ 
+@@ -581,6 +587,11 @@
  @AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
  @am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(COMPILE) -c -o $@ $<
-
+ 
 +librndc.o: rndc.c
 +	$(AM_V_CC)depbase=`echo $@ | sed 's|[^/]*$$|$(DEPDIR)/&|;s|\.o$$||'`;\
 +	$(COMPILE) -DJUNIPER_RNDC -MT $@ -MD -MP -MF $$depbase.Tpo -c -o $@ $< &&\
@@ -267,7 +362,7 @@ index 3d1f12e..56cf787 100644
  .c.obj:
  @am__fastdepCC_TRUE@	$(AM_V_CC)depbase=`echo $@ | sed 's|[^/]*$$|$(DEPDIR)/&|;s|\.obj$$||'`;\
  @am__fastdepCC_TRUE@	$(COMPILE) -MT $@ -MD -MP -MF $$depbase.Tpo -c -o $@ `$(CYGPATH_W) '$<'` &&\
-@@ -698,8 +709,9 @@ installdirs:
+@@ -698,8 +709,9 @@
  	for dir in "$(DESTDIR)$(sbindir)"; do \
  	  test -z "$$dir" || $(MKDIR_P) "$$dir"; \
  	done
@@ -285,7 +380,7 @@ index 9750d5d..0510e15 100644
 @@ -53,6 +53,15 @@
  #define SERVERADDRS  10
  #define RNDC_TIMEOUT 60 * 1000
-
+ 
 +#ifdef JUNIPER_RNDC
 +int rndc_main(int argc, char** argv);
 +void rndc_reconfig(void);
@@ -297,11 +392,11 @@ index 9750d5d..0510e15 100644
 +
  const char *progname = NULL;
  bool verbose;
-
-@@ -805,8 +814,31 @@ parse_config(isc_mem_t *mctx, const char *keyname, cfg_parser_t **pctxp,
+ 
+@@ -805,8 +814,31 @@
  	*configp = config;
  }
-
+ 
 -int
 -main(int argc, char **argv) {
 +#ifdef JUNIPER_RNDC
@@ -336,31 +431,31 @@ diff --git a/bind-9.21.3/configure b/bind-9.21.3/configure
 index b954d4c..d6e3779 100755
 --- a/bind-9.21.3/configure
 +++ b/bind-9.21.3/configure
-@@ -3038,6 +3038,7 @@ fi
+@@ -3038,6 +3038,7 @@
  ## Main body of script. ##
  ## -------------------- ##
-
+ 
 +CFLAGS=$CFLAGS\ -DCONTRAIL_DNS
  ac_ext=c
  ac_cpp='$CPP $CPPFLAGS'
  ac_compile='$CC -c $CFLAGS $CPPFLAGS conftest.$ac_ext >&5'
-@@ -23068,7 +23069,7 @@ if test ${with_json_c+y}
+@@ -23068,7 +23069,7 @@
  then :
    withval=$with_json_c;
  else $as_nop
 -  with_json_c="detect"
 +  with_json_c="no"
  fi
-
-
+ 
+ 
 diff --git a/bind-9.21.3/lib/dns/acl.c b/bind-9.21.3/lib/dns/acl.c
 index 244995c..681971e 100644
 --- a/bind-9.21.3/lib/dns/acl.c
 +++ b/bind-9.21.3/lib/dns/acl.c
-@@ -635,6 +635,35 @@ dns_acl_allowed(isc_netaddr_t *addr, const dns_name_t *signer, dns_acl_t *acl,
+@@ -635,6 +635,35 @@
  	return false;
  }
-
+ 
 +#ifdef CONTRAIL_DNS
 +#include <dns/rdata.h>
 +#define TXT_VIEW_TAG "view="
@@ -397,8 +492,8 @@ diff --git a/bind-9.21.3/lib/dns/include/dns/message.h b/bind-9.21.3/lib/dns/inc
 index 62a00ce..7b4e366 100644
 --- a/bind-9.21.3/lib/dns/include/dns/message.h
 +++ b/bind-9.21.3/lib/dns/include/dns/message.h
-@@ -347,7 +347,9 @@ struct dns_message {
-
+@@ -347,7 +347,9 @@
+ 
  	dns_rdatasetorderfunc_t order;
  	dns_sortlist_arg_t	order_arg;
 -
@@ -406,13 +501,13 @@ index 62a00ce..7b4e366 100644
 +	dns_rdata_t *                   view_rdata;
 +#endif
  	dns_indent_t indent;
-
+ 
  	dns_minttl_t minttl[DNS_SECTION_MAX];
 diff --git a/bind-9.21.3/lib/dns/include/dns/view.h b/bind-9.21.3/lib/dns/include/dns/view.h
 index c82708c..42ae87d 100644
 --- a/bind-9.21.3/lib/dns/include/dns/view.h
 +++ b/bind-9.21.3/lib/dns/include/dns/view.h
-@@ -194,6 +194,10 @@ struct dns_view {
+@@ -194,6 +194,10 @@
  	dns_acl_t *matchclients;
  	dns_acl_t *matchdestinations;
  	bool	   matchrecursiveonly;
@@ -420,17 +515,17 @@ index c82708c..42ae87d 100644
 +	char *              next_vdns_name;
 +	dns_view_t *        next_virtual_dns;    /* next virtual dns server */
 +#endif
-
+ 
  	/* Locked by themselves. */
  	isc_refcount_t references;
 diff --git a/bind-9.21.3/lib/dns/include/dns/zone.h b/bind-9.21.3/lib/dns/include/dns/zone.h
 index 8165c5a..1fc104f 100644
 --- a/bind-9.21.3/lib/dns/include/dns/zone.h
 +++ b/bind-9.21.3/lib/dns/include/dns/zone.h
-@@ -250,6 +250,45 @@ dns_zone_getview(dns_zone_t *zone);
+@@ -250,6 +250,45 @@
   *\li	'zone' to be a valid zone.
   */
-
+ 
 +#ifdef CONTRAIL_DNS
 +char *
 +dns_zone_getnextvdnsname(dns_zone_t *zone);
@@ -477,10 +572,10 @@ diff --git a/bind-9.21.3/lib/dns/include/dns/zt.h b/bind-9.21.3/lib/dns/include/
 index 3ed7491..1e96786 100644
 --- a/bind-9.21.3/lib/dns/include/dns/zt.h
 +++ b/bind-9.21.3/lib/dns/include/dns/zt.h
-@@ -186,6 +186,17 @@ dns_zt_apply(dns_zt_t *zt, bool stop, isc_result_t *sub,
+@@ -186,6 +186,17 @@
   *	the first error code from 'action' is returned.
   */
-
+ 
 +#ifdef CONTRAIL_DNS
 +isc_result_t
 +dns_zt_setzonenextview(dns_view_t *view, dns_viewlist_t *viewlist);
@@ -499,7 +594,17 @@ diff --git a/bind-9.21.3/lib/dns/message.c b/bind-9.21.3/lib/dns/message.c
 index 096784d..42de5f2 100644
 --- a/bind-9.21.3/lib/dns/message.c
 +++ b/bind-9.21.3/lib/dns/message.c
-@@ -1320,6 +1320,9 @@ getsection(isc_buffer_t *source, dns_message_t *msg, dns_decompress_t dctx,
+@@ -413,6 +413,9 @@
+ 	m->padding = 0;
+ 	m->padding_off = 0;
+ 	m->buffer = NULL;
++#ifdef CONTRAIL_DNS
++	m->view_rdata = NULL;
++#endif
+ }
+ 
+ static void
+@@ -1320,6 +1323,9 @@
  		    rdtype != dns_rdatatype_key &&  /* in a TKEY query */
  		    rdtype != dns_rdatatype_sig &&  /* SIG(0) */
  		    rdtype != dns_rdatatype_tkey && /* Win2000 TKEY */
@@ -509,7 +614,7 @@ index 096784d..42de5f2 100644
  		    msg->rdclass != dns_rdataclass_any &&
  		    msg->rdclass != rdclass)
  		{
-@@ -1637,6 +1640,17 @@ getsection(isc_buffer_t *source, dns_message_t *msg, dns_decompress_t dctx,
+@@ -1637,6 +1643,17 @@
  				UNREACHABLE();
  			}
  		}
@@ -524,24 +629,24 @@ index 096784d..42de5f2 100644
 +		}
 +#endif
 +
-
+ 
  		/*
  		 * Minimize TTLs.
-@@ -1791,6 +1805,9 @@ dns_message_parse(dns_message_t *msg, isc_buffer_t *source,
-
+@@ -1791,6 +1808,9 @@
+ 
  	msg->header_ok = 1;
  	msg->state = DNS_SECTION_QUESTION;
 +#ifdef CONTRAIL_DNS
 +	msg->view_rdata = NULL;
 +#endif
-
+ 
  	dctx = DNS_DECOMPRESS_ALWAYS;
-
+ 
 diff --git a/bind-9.21.3/lib/dns/view.c b/bind-9.21.3/lib/dns/view.c
 index 5251f7a..bdc3b50 100644
 --- a/bind-9.21.3/lib/dns/view.c
 +++ b/bind-9.21.3/lib/dns/view.c
-@@ -306,6 +306,14 @@ destroy(dns_view_t *view) {
+@@ -306,6 +306,14 @@
  	if (view->matchdestinations != NULL) {
  		dns_acl_detach(&view->matchdestinations);
  	}
@@ -560,7 +665,7 @@ diff --git a/bind-9.21.3/lib/dns/zone.c b/bind-9.21.3/lib/dns/zone.c
 index ddb7ae2..df36ff9 100644
 --- a/bind-9.21.3/lib/dns/zone.c
 +++ b/bind-9.21.3/lib/dns/zone.c
-@@ -376,6 +376,11 @@ struct dns_zone {
+@@ -376,6 +376,11 @@
  	dns_checkmxfunc_t checkmx;
  	dns_checksrvfunc_t checksrv;
  	dns_checknsfunc_t checkns;
@@ -572,7 +677,7 @@ index ddb7ae2..df36ff9 100644
  	/*%
  	 * Zones in certain states such as "waiting for zone transfer"
  	 * or "zone transfer in progress" are kept on per-state linked lists
-@@ -1371,6 +1376,14 @@ zone_free(dns_zone_t *zone) {
+@@ -1371,6 +1376,14 @@
  	if (zone->gluecachestats != NULL) {
  		isc_stats_detach(&zone->gluecachestats);
  	}
@@ -587,7 +692,7 @@ index ddb7ae2..df36ff9 100644
  
  	/* last stuff */
  	ZONEDB_DESTROYLOCK(&zone->dblock);
-@@ -1379,6 +1392,60 @@ zone_free(dns_zone_t *zone) {
+@@ -1379,6 +1392,60 @@
  	isc_mem_putanddetach(&zone->mctx, zone, sizeof(*zone));
  }
  
@@ -652,8 +757,8 @@ diff --git a/bind-9.21.3/lib/dns/zt.c b/bind-9.21.3/lib/dns/zt.c
 index b4e75c1..9b273ae 100644
 --- a/bind-9.21.3/lib/dns/zt.c
 +++ b/bind-9.21.3/lib/dns/zt.c
-@@ -540,3 +540,18 @@ dns_zt_apply(dns_zt_t *zt, bool stop, isc_result_t *sub,
-
+@@ -540,3 +540,18 @@
+ 
  	return result;
  }
 +
@@ -675,10 +780,10 @@ diff --git a/bind-9.21.3/lib/isccfg/check.c b/bind-9.21.3/lib/isccfg/check.c
 index 4609734..31cbaef 100644
 --- a/bind-9.21.3/lib/isccfg/check.c
 +++ b/bind-9.21.3/lib/isccfg/check.c
-@@ -361,6 +361,16 @@ check_forward(const cfg_obj_t *config, const cfg_obj_t *options,
+@@ -361,6 +361,16 @@
  	return ISC_R_SUCCESS;
  }
-
+ 
 +#ifdef CONTRAIL_DNS
 +static isc_result_t
 +check_virtual_forward(const cfg_obj_t *options)
@@ -692,10 +797,10 @@ index 4609734..31cbaef 100644
  static isc_result_t
  disabled_algorithms(const cfg_obj_t *disabled) {
  	isc_result_t result = ISC_R_SUCCESS;
-@@ -3891,6 +3901,13 @@ check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
+@@ -3891,6 +3901,13 @@
  		}
  	}
-
+ 
 +#ifdef CONTRAIL_DNS
 +	if (ztype == CFG_ZONE_STATICSTUB) {
 +		const cfg_obj_t *virtual_server = NULL;
@@ -706,10 +811,10 @@ index 4609734..31cbaef 100644
  	/*
  	 * Make sure there is no other zone with the same key directory (from
  	 * (key-directory or key-store/directory) and a different dnssec-policy.
-@@ -5514,6 +5531,13 @@ check_viewconf(const cfg_obj_t *config, const cfg_obj_t *voptions,
+@@ -5514,6 +5531,13 @@
  		result = ISC_R_FAILURE;
  	}
-
+ 
 +#ifdef CONTRAIL_DNS
 +	if (voptions != NULL) {
 +		if (check_virtual_forward(voptions) != ISC_R_SUCCESS)
@@ -724,7 +829,7 @@ diff --git a/bind-9.21.3/lib/isccfg/namedconf.c b/bind-9.21.3/lib/isccfg/namedco
 index 02057b2..85bdd20 100644
 --- a/bind-9.21.3/lib/isccfg/namedconf.c
 +++ b/bind-9.21.3/lib/isccfg/namedconf.c
-@@ -2172,6 +2172,9 @@ static cfg_clausedef_t view_clauses[] = {
+@@ -2172,6 +2172,9 @@
   * Clauses that can be found within the 'view' statement only.
   */
  static cfg_clausedef_t view_only_clauses[] = {
@@ -734,7 +839,7 @@ index 02057b2..85bdd20 100644
  	{ "match-clients", &cfg_type_bracketed_aml, 0 },
  	{ "match-destinations", &cfg_type_bracketed_aml, 0 },
  	{ "match-recursive-only", &cfg_type_boolean, 0 },
-@@ -2454,6 +2457,9 @@ static cfg_clausedef_t zone_only_clauses[] = {
+@@ -2454,6 +2457,9 @@
  	{ "server-addresses", &cfg_type_bracketed_netaddrlist,
  	  CFG_ZONE_STATICSTUB },
  	{ "server-names", &cfg_type_namelist, CFG_ZONE_STATICSTUB },
@@ -744,29 +849,14 @@ index 02057b2..85bdd20 100644
  	{ "update-policy", &cfg_type_updatepolicy, CFG_ZONE_PRIMARY },
  	{ NULL, NULL, 0 }
  };
-diff --git a/bind-9.21.3/lib/ns/Makefile.am b/bind-9.21.3/lib/ns/Makefile.am
-index a1533c9..c3b59af 100644
---- a/bind-9.21.3/lib/ns/Makefile.am
-+++ b/bind-9.21.3/lib/ns/Makefile.am
-@@ -42,7 +42,9 @@ libns_la_CPPFLAGS =				\
- 	$(LIBISC_CFLAGS)			\
- 	$(LIBNS_CFLAGS)				\
- 	$(LIBUV_CFLAGS)				\
--	$(OPENSSL_CFLAGS)
-+	$(OPENSSL_CFLAGS)			\
-+	-I$(top_srcdir)/bin/named/include \
-+	-I$(top_srcdir)/lib/isccfg/include
-
- libns_la_LIBADD =	\
- 	$(LIBDNS_LIBS)	\
 diff --git a/bind-9.21.3/lib/ns/include/ns/query.h b/bind-9.21.3/lib/ns/include/ns/query.h
 index 572e5ad..64ddeff 100644
 --- a/bind-9.21.3/lib/ns/include/ns/query.h
 +++ b/bind-9.21.3/lib/ns/include/ns/query.h
 @@ -28,6 +28,13 @@
-
+ 
  #include <ns/types.h>
-
+ 
 +#ifdef CONTRAIL_DNS
 +typedef struct visited_views {
 +	dns_view_t *view;
@@ -777,7 +867,7 @@ index 572e5ad..64ddeff 100644
  /*% nameserver database version structure */
  typedef struct ns_dbversion {
  	dns_db_t	*db;
-@@ -105,6 +112,10 @@ typedef struct ns_query_recparam {
+@@ -105,6 +112,10 @@
  struct ns_query {
  	unsigned int	 attributes;
  	unsigned int	 restarts;
@@ -788,8 +878,8 @@ index 572e5ad..64ddeff 100644
  	bool		 timerset;
  	dns_name_t	*qname;
  	dns_name_t	*origqname;
-@@ -232,6 +243,12 @@ struct query_ctx {
-
+@@ -232,6 +243,12 @@
+ 
  	isc_result_t result; /* query result */
  	int	     line;   /* line to report error */
 +#ifdef CONTRAIL_DNS
@@ -799,16 +889,31 @@ index 572e5ad..64ddeff 100644
 +	isc_result_t db_find_result;
 +#endif
  };
-
+ 
  typedef isc_result_t (*ns_query_starthookasync_t)(query_ctx_t *qctx,
+diff --git a/bind-9.21.3/lib/ns/Makefile.am b/bind-9.21.3/lib/ns/Makefile.am
+index a1533c9..c3b59af 100644
+--- a/bind-9.21.3/lib/ns/Makefile.am
++++ b/bind-9.21.3/lib/ns/Makefile.am
+@@ -42,7 +42,9 @@
+ 	$(LIBISC_CFLAGS)			\
+ 	$(LIBNS_CFLAGS)				\
+ 	$(LIBUV_CFLAGS)				\
+-	$(OPENSSL_CFLAGS)
++	$(OPENSSL_CFLAGS)			\
++	-I$(top_srcdir)/bin/named/include \
++	-I$(top_srcdir)/lib/isccfg/include
+ 
+ libns_la_LIBADD =	\
+ 	$(LIBDNS_LIBS)	\
 diff --git a/bind-9.21.3/lib/ns/query.c b/bind-9.21.3/lib/ns/query.c
 index ee7b83a..c10020f 100644
 --- a/bind-9.21.3/lib/ns/query.c
 +++ b/bind-9.21.3/lib/ns/query.c
 @@ -13,6 +13,10 @@
-
+ 
  /*! \file */
-
+ 
 +#ifdef CONTRAIL_DNS
 +#include <named/globals.h>
 +#endif
@@ -816,17 +921,17 @@ index ee7b83a..c10020f 100644
  #include <ctype.h>
  #include <inttypes.h>
  #include <stdbool.h>
-@@ -771,6 +775,9 @@ static void
+@@ -771,6 +775,9 @@
  query_reset(ns_client_t *client, bool everything) {
  	isc_buffer_t *dbuf, *dbuf_next;
  	ns_dbversion_t *dbversion, *dbversion_next;
 +#ifdef CONTRAIL_DNS
 +	 visited_views_t *visited_view, *next_view;
 +#endif
-
+ 
  	CTRACE(ISC_LOG_DEBUG(3), "query_reset");
-
-@@ -852,6 +859,17 @@ query_reset(ns_client_t *client, bool everything) {
+ 
+@@ -852,6 +859,21 @@
  	client->query.attributes = (NS_QUERYATTR_RECURSIONOK |
  				    NS_QUERYATTR_CACHEOK | NS_QUERYATTR_SECURE);
  	client->query.restarts = 0;
@@ -837,6 +942,10 @@ index ee7b83a..c10020f 100644
 +			visited_view = next_view) {
 +		next_view = ISC_LIST_NEXT(visited_view, link);
 +		ISC_LIST_UNLINK(client->query.visited_view_list, visited_view, link);
++		isc_log_write(NS_LOGCATEGORY_CLIENT, NS_LOGMODULE_QUERY,
++			      ISC_LOG_DEBUG(3),
++			      "vdns: freeing visited view entry '%s'",
++			      visited_view->view ? visited_view->view->name : "<null>");
 +		isc_mem_put(client->manager->mctx, visited_view, sizeof(*visited_view));
 +	}
 +	ISC_LIST_INIT(client->query.visited_view_list);
@@ -844,7 +953,7 @@ index ee7b83a..c10020f 100644
  	client->query.timerset = false;
  	if (client->query.rpz_st != NULL) {
  		rpz_st_clear(client);
-@@ -896,6 +913,11 @@ ns_query_init(ns_client_t *client) {
+@@ -896,6 +918,11 @@
  	ISC_LIST_INIT(client->query.namebufs);
  	ISC_LIST_INIT(client->query.activeversions);
  	ISC_LIST_INIT(client->query.freeversions);
@@ -856,10 +965,10 @@ index ee7b83a..c10020f 100644
  	/*
  	 * This mutex is destroyed when the client is destroyed in
  	 * exit_check().
-@@ -908,6 +930,49 @@ ns_query_init(ns_client_t *client) {
+@@ -908,6 +935,49 @@
  	ns_client_newnamebuf(client);
  }
-
+ 
 +#ifdef CONTRAIL_DNS
 +static inline bool
 +is_view_valid(dns_view_t *check_view, dns_viewlist_t *viewlist)
@@ -906,7 +1015,7 @@ index ee7b83a..c10020f 100644
  /*%
   * Check if 'client' is allowed to query the cache of its associated view.
   * Unless 'options' has the 'nolog' flag set, log the result of cache ACL
-@@ -1042,9 +1107,16 @@ query_validatezonedb(ns_client_t *client, const dns_name_t *name,
+@@ -1042,9 +1112,16 @@
  	 * zone content is not public data, but a part of local configuration
  	 * and should not be disclosed.
  	 */
@@ -922,28 +1031,29 @@ index ee7b83a..c10020f 100644
 +#endif
  		return DNS_R_REFUSED;
  	}
-
-@@ -5078,6 +5150,9 @@ qctx_init(ns_client_t *client, dns_fetchresponse_t **frespp,
+ 
+@@ -5078,6 +5155,9 @@
  	qctx->qtype = qctx->type = qtype;
  	qctx->result = ISC_R_SUCCESS;
  	qctx->findcoveringnsec = qctx->view->synthfromdnssec;
 +#ifdef CONTRAIL_DNS
 +	qctx->viewlist = named_viewlist;
 +#endif
-
+ 
  	/*
  	 * If it's an RRSIG or SIG query, we'll iterate the node.
-@@ -5412,6 +5487,9 @@ ns__query_start(query_ctx_t *qctx) {
+@@ -5412,6 +5492,10 @@
  	isc_result_t result = ISC_R_UNSET;
  	CCTRACE(ISC_LOG_DEBUG(3), "ns__query_start");
  	qctx->want_restart = false;
 +#ifdef CONTRAIL_DNS
 +	qctx->want_vdns_restart = false;
++	qctx->static_stub_vdns_zone = false;
 +#endif
  	qctx->authoritative = false;
  	qctx->version = NULL;
  	qctx->zversion = NULL;
-@@ -5591,6 +5669,24 @@ ns__query_start(query_ctx_t *qctx) {
+@@ -5591,6 +5675,26 @@
  				qctx->authoritative = false;
  				break;
  			case dns_zone_staticstub:
@@ -958,17 +1068,19 @@ index ee7b83a..c10020f 100644
 +					!is_view_visited(qctx->client, next_virtual_dns)) {
 +					dns_view_detach(&qctx->client->view);
 +					dns_view_attach(next_virtual_dns, &qctx->client->view);
++					dns_view_detach(&qctx->view);
++					dns_view_attach(next_virtual_dns, &qctx->view);
 +					if (add_view_visited(qctx->client, next_virtual_dns) != ISC_R_SUCCESS)
 +						goto cleanup;
 +					qctx->static_stub_vdns_zone = true;
 +					qctx->want_vdns_restart = true;
-+					goto cleanup;
++					return ns_query_done(qctx);
 +				}
 +#endif
  				qctx->is_staticstub_zone = true;
  				break;
  			case dns_zone_primary:
-@@ -5608,7 +5704,12 @@ ns__query_start(query_ctx_t *qctx) {
+@@ -5608,7 +5712,12 @@
  	 * Attach to the database which will be used to prepare the answer.
  	 * Update query statistics.
  	 */
@@ -981,27 +1093,27 @@ index ee7b83a..c10020f 100644
  		if (qctx->is_zone) {
  			if (qctx->zone != NULL) {
  				/*
-@@ -5887,6 +5988,9 @@ query_lookup(query_ctx_t *qctx) {
+@@ -5887,6 +5996,9 @@
  		dns_cache_updatestats(qctx->view->cache, result);
  	}
-
+ 
 +#ifdef CONTRAIL_DNS
 +	qctx->db_find_result = result;
 +#endif
  	/*
  	 * If DNS_DBFIND_STALEOK is set this means we are dealing with a
  	 * lookup following a failed lookup and it is okay to serve a stale
-@@ -6431,6 +6535,9 @@ query_resume(query_ctx_t *qctx) {
-
+@@ -6431,6 +6543,9 @@
+ 
  	qctx->want_restart = false;
-
+ 
 +#ifdef CONTRAIL_DNS
 +	qctx->want_vdns_restart = false;
 +#endif
  	qctx->rpz_st = qctx->client->query.rpz_st;
  	if (qctx->rpz_st != NULL &&
  	    (qctx->rpz_st->state & DNS_RPZ_RECURSING) != 0)
-@@ -8532,6 +8639,19 @@ query_notfound(query_ctx_t *qctx) {
+@@ -8532,6 +8647,21 @@
  		 */
  		if (RECURSIONOK(qctx->client)) {
  			INSIST(!REDIRECT(qctx->client));
@@ -1011,20 +1123,22 @@ index ee7b83a..c10020f 100644
 +				!is_view_visited(qctx->client, next_virtual_dns)) {
 +				dns_view_detach(&qctx->client->view);
 +				dns_view_attach(next_virtual_dns, &qctx->client->view);
++				dns_view_detach(&qctx->view);
++				dns_view_attach(next_virtual_dns, &qctx->view);
 +				if (add_view_visited(qctx->client, next_virtual_dns) != ISC_R_SUCCESS)
 +					goto cleanup;
 +				qctx->want_vdns_restart = true;
-+				goto cleanup;
++				return ns_query_done(qctx);
 +			}
 +			qctx->static_stub_vdns_zone = false;
 +#endif
  			result = ns_query_recurse(qctx->client, qctx->qtype,
  						  qctx->client->query.qname,
  						  NULL, NULL, qctx->resuming);
-@@ -8740,6 +8860,39 @@ query_delegation(query_ctx_t *qctx) {
-
+@@ -8740,6 +8870,43 @@
+ 
  	CALL_HOOK(NS_QUERY_DELEGATION_BEGIN, qctx);
-
+ 
 +#ifdef CONTRAIL_DNS
 +	/*
 +		* If it is an NS record, check if it is for a virtual DNS server,
@@ -1048,8 +1162,12 @@ index ee7b83a..c10020f 100644
 +						/* Found the view, attach to it */
 +						dns_view_detach(&qctx->client->view);
 +						dns_view_attach(view, &qctx->client->view);
++						dns_view_detach(&qctx->view);
++						dns_view_attach(view, &qctx->view);
++						if (add_view_visited(qctx->client, view) != ISC_R_SUCCESS)
++							goto cleanup;
 +						qctx->want_vdns_restart = true;
-+						goto cleanup;
++						return ns_query_done(qctx);
 +					}
 +				}
 +			}
@@ -1059,12 +1177,12 @@ index ee7b83a..c10020f 100644
 +#endif
 +
  	qctx->authoritative = false;
-
+ 
  	if (qctx->is_zone) {
-@@ -8817,6 +8970,24 @@ query_delegation_recurse(query_ctx_t *qctx) {
+@@ -8817,6 +8984,26 @@
  		return ISC_R_COMPLETE;
  	}
-
+ 
 +#ifdef CONTRAIL_DNS
 +	/*
 +		* We are ready to recurse; if next_virtual_dns is configured,
@@ -1075,21 +1193,23 @@ index ee7b83a..c10020f 100644
 +		!is_view_visited(qctx->client, next_virtual_dns)) {
 +		dns_view_detach(&qctx->client->view);
 +		dns_view_attach(next_virtual_dns, &qctx->client->view);
++		dns_view_detach(&qctx->view);
++		dns_view_attach(next_virtual_dns, &qctx->view);
 +		if (add_view_visited(qctx->client, next_virtual_dns) != ISC_R_SUCCESS)
 +			goto cleanup;
 +		qctx->want_vdns_restart = true;
-+		goto cleanup;
++		return ns_query_done(qctx);
 +	}
 +	qctx->static_stub_vdns_zone = false;
 +#endif
 +
  	CALL_HOOK(NS_QUERY_DELEGATION_RECURSE_BEGIN, qctx);
-
+ 
  	/*
-@@ -11482,6 +11653,11 @@ ns_query_done(query_ctx_t *qctx) {
+@@ -11482,6 +11669,11 @@
  		dns_db_detach(&qctx->client->query.gluedb);
  	}
-
+ 
 +#ifdef CONTRAIL_DNS
 +	if (qctx->static_stub_vdns_zone)
 +		qctx->authoritative = true;
@@ -1098,13 +1218,13 @@ index ee7b83a..c10020f 100644
  	/*
  	 * Clear the AA bit if we're not authoritative.
  	 */
-@@ -11493,6 +11669,21 @@ ns_query_done(query_ctx_t *qctx) {
+@@ -11493,6 +11685,21 @@
  	/*
  	 * Do we need to restart the query (e.g. for CNAME chaining)?
  	 */
 +#ifdef CONTRAIL_DNS
 +	if (qctx->want_vdns_restart &&
-+			qctx->client->query.restarts < qctx->client->view->max_restarts) {
++			qctx->client->query.vdns_restarts < qctx->client->view->max_restarts) {
 +		qctx->client->query.vdns_restarts++;
 +		query_ctx_t *saved_qctx = NULL;
 +		saved_qctx = isc_mem_get(qctx->client->manager->mctx,
@@ -1127,7 +1247,7 @@ index 3aa90cd..54d896b 100644
 @@ -35,6 +35,12 @@
  		RUNTIME_CHECK(result == ISC_R_SUCCESS); \
  	} while (0)
-
+ 
 +#ifdef CONTRAIL_DNS
 +#include <named/globals.h>
 +#include <dns/types.h>
